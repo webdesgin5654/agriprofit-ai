@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+:root {
+  --color-forest-green: #14532d;
+  --color-primary-green: #15803d;
+  --color-white: #ffffff;
+  --color-light-bg: #f8faf7;
+  --color-charcoal: #17211b;
+  --color-golden-accent: #d4a72c;
+  --color-muted-surface: #eff4ec;
+  --color-border-subtle: #dce5d8;
+  --color-muted-text: #4b5e52;
+
+  --background: var(--color-light-bg);
+  --foreground: var(--color-charcoal);
+  --surface: var(--color-white);
+  --primary: var(--color-primary-green);
+  --primary-strong: var(--color-forest-green);
+  --accent: var(--color-golden-accent);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-charcoal: var(--color-charcoal);
+  --color-surface: var(--surface);
+  --color-forest: var(--color-forest-green);
+  --color-primary: var(--color-primary-green);
+  --color-gold: var(--color-golden-accent);
+  --color-muted-surface: var(--color-muted-surface);
+  --color-border-subtle: var(--color-border-subtle);
+  --color-muted-text: var(--color-muted-text);
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-primary-green);
+  outline-offset: 2px;
+}
+
+input:user-invalid {
+  border-color: #b91c1c;
+}
+
+input:user-valid {
+  border-color: var(--color-primary-green);
+}

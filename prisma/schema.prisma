@@ -1,0 +1,140 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                String            @id @default(cuid())
+  name              String
+  email             String            @unique
+  passwordHash      String
+  phone             String?
+  district          String?
+  state             String            @default("Bihar")
+  preferredLanguage String            @default("en")
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  sessions          Session[]
+  cropProfiles      CropProfile[]
+  marketOffers      MarketOffer[]
+  sellingAnalyses   SellingAnalysis[]
+  savedReports      SavedReport[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  userAgent String?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model CropProfile {
+  id                  String            @id @default(cuid())
+  userId              String
+  cropName            String
+  variety             String?
+  quantityQuintals    Float
+  moisturePercent     Float?
+  qualityGrade        String?
+  harvestLocation     String?
+  productionCostTotal Float?
+  notes               String?
+  clientSyncId        String?
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  user                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketOffers        MarketOffer[]
+  sellingAnalyses     SellingAnalysis[]
+  savedReports        SavedReport[]
+
+  @@unique([userId, clientSyncId])
+  @@index([userId])
+}
+
+model MarketOffer {
+  id                     String      @id @default(cuid())
+  userId                 String
+  cropProfileId          String
+  marketName             String
+  buyerType              String      @default("MANDI")
+  location               String?
+  distanceKm             Float       @default(0)
+  offeredPricePerQuintal Float
+  transportCost          Float       @default(0)
+  commissionCost         Float       @default(0)
+  packagingCost          Float       @default(0)
+  loadingCost            Float       @default(0)
+  storageCost            Float       @default(0)
+  otherExpenses          Float       @default(0)
+  paymentTerms           String?
+  dataSource             String      @default("USER_ENTERED")
+  notes                  String?
+  clientSyncId           String?
+  createdAt              DateTime    @default(now())
+  updatedAt              DateTime    @updatedAt
+  user                   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cropProfile            CropProfile @relation(fields: [cropProfileId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientSyncId])
+  @@index([userId])
+  @@index([cropProfileId])
+}
+
+model SellingAnalysis {
+  id                        String        @id @default(cuid())
+  userId                    String
+  cropProfileId             String
+  title                     String
+  recommendedOfferId        String?
+  bestMarketName            String
+  bestGrossRevenue          Float
+  bestTotalExpenses         Float
+  bestNetEarnings           Float
+  estimatedProductionProfit Float?
+  earningsSpread            Float         @default(0)
+  comparisonSnapshotJson    String
+  aiExplanationJson         String?
+  aiModelUsed               String?
+  aiStatus                  String        @default("NOT_REQUESTED")
+  clientSyncId              String?
+  createdAt                 DateTime      @default(now())
+  updatedAt                 DateTime      @updatedAt
+  user                      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cropProfile               CropProfile   @relation(fields: [cropProfileId], references: [id], onDelete: Cascade)
+  savedReports              SavedReport[]
+
+  @@unique([userId, clientSyncId])
+  @@index([userId])
+  @@index([cropProfileId])
+}
+
+model SavedReport {
+  id                  String          @id @default(cuid())
+  userId              String
+  cropProfileId       String?
+  sellingAnalysisId   String
+  reportTitle         String
+  summaryText         String
+  reportPayloadJson   String
+  exportFormatVersion String          @default("1.0")
+  clientSyncId        String?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  user                User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cropProfile         CropProfile?    @relation(fields: [cropProfileId], references: [id], onDelete: SetNull)
+  sellingAnalysis     SellingAnalysis @relation(fields: [sellingAnalysisId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, clientSyncId])
+  @@index([userId])
+  @@index([sellingAnalysisId])
+}
