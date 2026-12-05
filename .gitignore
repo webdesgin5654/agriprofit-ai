@@ -28,6 +28,7 @@
 /prisma/*.db
 /prisma/*.db-journal
 /prisma/dev.db*
+/src/generated/prisma/
 
 # Environment files & secrets
 .env

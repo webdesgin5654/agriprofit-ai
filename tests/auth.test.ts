@@ -37,6 +37,23 @@ function makeJsonRequest(
   });
 }
 
+function makeFormRequest(
+  url: string,
+  body: Record<string, string>,
+  headers?: Record<string, string>,
+): NextRequest {
+  return new NextRequest(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      host: "localhost:3000",
+      origin: "http://localhost:3000",
+      ...headers,
+    },
+    body: new URLSearchParams(body).toString(),
+  });
+}
+
 function extractSessionCookie(setCookieHeader: string | null): string | null {
   if (!setCookieHeader) return null;
   const prefix = `${SESSION_COOKIE_NAME}=`;
@@ -193,6 +210,48 @@ describe("Phase 2 Authentication & Session Security", () => {
       }),
     );
     expect(duplicateRes.status).toBe(409);
+  });
+
+  it("accepts native registration and login form submissions with secure sessions", async () => {
+    const email = `native-form-${Date.now()}@example.com`;
+    const password = "NativeForm#2026";
+
+    const registerResponse = await registerPOST(
+      makeFormRequest("http://localhost:3000/api/auth/register", {
+        name: "Native Form Farmer",
+        email,
+        password,
+        confirmPassword: password,
+        acceptTerms: "on",
+      }),
+    );
+    expect(registerResponse.status).toBe(303);
+    expect(registerResponse.headers.get("location")).toBe(
+      "http://localhost:3000/dashboard",
+    );
+    const registrationToken = extractSessionCookie(
+      registerResponse.headers.get("set-cookie"),
+    );
+    expect(registrationToken).toBeTruthy();
+    expect(
+      await verifySessionToken(registrationToken!),
+    ).not.toBeNull();
+
+    const loginResponse = await loginPOST(
+      makeFormRequest(
+        "http://localhost:3000/api/auth/login",
+        { email, password, rememberMe: "on" },
+        { cookie: `${SESSION_COOKIE_NAME}=${registrationToken}` },
+      ),
+    );
+    expect(loginResponse.status).toBe(303);
+    const loginToken = extractSessionCookie(
+      loginResponse.headers.get("set-cookie"),
+    );
+    expect(loginToken).toBeTruthy();
+    expect(loginToken).not.toBe(registrationToken);
+    expect(await verifySessionToken(registrationToken)).toBeNull();
+    expect(await verifySessionToken(loginToken!)).not.toBeNull();
   });
 
   it(

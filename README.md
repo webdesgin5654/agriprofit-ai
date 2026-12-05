@@ -29,7 +29,7 @@ AgriProfit AI focuses deeply on the **Selling** stage and **Fair Pricing** chall
 
 - **Framework**: Next.js 16 (App Router), React 19, TypeScript (strict mode)
 - **Styling & Icons**: Tailwind CSS v4, Lucide Icons
-- **Database & ORM**: Prisma ORM (`6.19.3`) with SQLite (local development) and PostgreSQL compatibility (cloud deployment)
+- **Database & ORM**: Prisma ORM (`7.10.1`) with SQLite via `@prisma/adapter-better-sqlite3` (`7.10.1`)
 - **Authentication & Security**: `bcryptjs`, Node `crypto` HMAC-SHA256 sessions, HTTP-only cookies, Zod validation
 - **Testing**: Vitest (`5.1.2`)
 - **AI (Phase 5)**: Google Gemini API (server-side only)
@@ -49,9 +49,10 @@ AgriProfit AI focuses deeply on the **Selling** stage and **Fair Pricing** chall
 
 3. **Apply database migrations and generate Prisma Client**:
    ```bash
-   npx prisma migrate dev
-   npx prisma generate
+   npm run db:migrate
+   npm run db:generate
    ```
+   `DATABASE_URL="file:./dev.db"` continues to use `prisma/dev.db`; `prisma.config.ts` resolves the relative URL against the schema directory. The test, typecheck, development, and build scripts generate the client before running.
 
 4. **Run verification checks**:
    ```bash
@@ -73,3 +74,29 @@ AgriProfit AI focuses deeply on the **Selling** stage and **Fair Pricing** chall
 - Phase tracking: [`docs/DEVELOPMENT-STATUS.md`](docs/DEVELOPMENT-STATUS.md)
 
 Currently at **Phase 2: Landing page and authentication**.
+
+## Prisma 7, SQLite Migrations, and Recovery
+
+The project uses the Prisma 7 ESM `prisma-client` generator. Its generated client is written to the ignored `src/generated/prisma/` directory. The root `prisma.config.ts` loads environment variables and supplies the SQLite URL to Prisma CLI commands; the runtime uses one `PrismaClient` instance with `@prisma/adapter-better-sqlite3`. SQLite timestamps use `unixepoch-ms` to remain compatible with databases created by Prisma 6. Historical migration directories are retained and must not be rewritten.
+
+Use these commands for routine database work:
+
+```bash
+npm run db:generate
+npm run db:status
+npm run db:migrate   # local development; creates and applies migrations
+npm run db:deploy    # applies committed migrations without creating new ones
+```
+
+Before any database upgrade, stop the application and create a timestamped backup outside the repository. For example, in PowerShell:
+
+```powershell
+$backupDir = Join-Path $env:LOCALAPPDATA "AgriProfitAI\backups"
+New-Item -ItemType Directory -Force $backupDir | Out-Null
+$backup = Join-Path $backupDir ("dev-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".db")
+Copy-Item "prisma\dev.db" $backup
+```
+
+Verify the backup by opening a copy with SQLite and running `PRAGMA integrity_check` before relying on it. For recovery, stop the application, preserve the current database under a separate name, restore the verified backup to the configured path, then verify integrity and run `npm run db:status`. Never run `prisma migrate reset` on a database containing user data or delete migration history.
+
+Security remediation selected Prisma CLI, Client, and the SQLite adapter at `7.10.1`. The Prisma 7.10.1 config dependency pins `effect@3.20.0`; the package override selects the compatible patched `effect@3.22.1`. `deepmerge-ts` resolves to patched `8.0.2`. The original high-severity findings were covered by GHSA-ggr8-5vv4-36mx (`deepmerge-ts`) and GHSA-7589-6fvf-x4pw (`effect`); the final `npm audit` reports zero vulnerabilities. Validation details and scope limitations are recorded in `docs/DEVELOPMENT-STATUS.md`.

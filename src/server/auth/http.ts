@@ -10,6 +10,35 @@ export function readSessionCookie(request: NextRequest): string | undefined {
   return request.cookies.get(SESSION_COOKIE_NAME)?.value;
 }
 
+export interface AuthRequestBody {
+  payload: unknown;
+  isFormSubmission: boolean;
+}
+
+export async function readAuthRequestBody(
+  request: NextRequest,
+): Promise<AuthRequestBody> {
+  const contentType = request.headers
+    .get("content-type")
+    ?.split(";")[0]
+    ?.trim()
+    .toLowerCase();
+
+  if (contentType !== "application/x-www-form-urlencoded") {
+    return { payload: await request.json(), isFormSubmission: false };
+  }
+
+  const formData = await request.formData();
+  const payload: Record<string, unknown> = {};
+  for (const [key, value] of formData.entries()) {
+    payload[key] = value;
+  }
+  payload.acceptTerms = formData.get("acceptTerms") === "on";
+  payload.rememberMe = formData.get("rememberMe") === "on";
+
+  return { payload, isFormSubmission: true };
+}
+
 export function attachSessionCookie(
   response: NextResponse,
   rawToken: string,
@@ -24,6 +53,24 @@ export function attachSessionCookie(
     expires: config.expires,
     maxAge: config.maxAge,
   });
+}
+
+export function authSuccessResponse(
+  request: NextRequest,
+  body: unknown,
+  status: number,
+  isFormSubmission: boolean,
+): NextResponse {
+  if (!isFormSubmission) {
+    return jsonNoStore(body, status);
+  }
+
+  const response = NextResponse.redirect(
+    new URL("/dashboard", request.url),
+    303,
+  );
+  response.headers.set("Cache-Control", "no-store");
+  return response;
 }
 
 export function clearSessionCookie(response: NextResponse): void {

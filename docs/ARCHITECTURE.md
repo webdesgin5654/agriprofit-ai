@@ -17,7 +17,7 @@ Next.js App Router (Pages, Server Components, Route Handlers)
         └── Services & Data Layer (src/server/services + src/server/db)
                 │
                 ▼
-         Prisma ORM (SQLite locally, PostgreSQL in cloud production)
+         Prisma ORM 7.10.1 + better-sqlite3 adapter (SQLite)
 ```
 
 ## 2. Directory Structure
@@ -26,6 +26,7 @@ Next.js App Router (Pages, Server Components, Route Handlers)
 - `src/components/` — Reusable UI primitives (`ui/`) and feature components.
 - `src/lib/` — Shared utilities (`cn()`), design token definitions (`design-tokens.ts`), and client-safe helpers.
 - `src/server/db/` — Singleton Prisma Client (`prisma.ts`).
+- `src/generated/prisma/` — Generated Prisma 7 client (ignored by Git; generated from `prisma/schema.prisma`).
 - `src/server/validation/` — Zod schemas for environment variables and API payloads.
 - `src/server/auth/` — Password hashing (`bcryptjs`), HMAC-SHA256 database-backed session lifecycle, server DAL (`getCurrentUser`, `requireCurrentUser`), CSRF origin check, and login rate limiting.
 - `src/proxy.ts` — Next.js 16 optimistic route guard redirecting requests without a session cookie away from `/dashboard`.
@@ -33,6 +34,7 @@ Next.js App Router (Pages, Server Components, Route Handlers)
 - `src/server/ai/` — Server-side Gemini integration contracts.
 - `src/server/services/` — Server business logic orchestration (`health.service.ts`).
 - `prisma/` — Prisma schema (`schema.prisma`) and database migrations.
+- `prisma.config.ts` — Prisma CLI schema, migrations, and environment-backed datasource configuration.
 - `tests/` — Vitest test suites for validation, services, and API routes.
 - `docs/` — Architecture and phase-by-phase development status tracking.
 
@@ -51,3 +53,12 @@ Next.js App Router (Pages, Server Components, Route Handlers)
 - `GEMINI_API_KEY`, `SESSION_SECRET`, and `DATABASE_URL` remain strictly server-side.
 - Health and error responses omit stack traces, file paths, and environment secrets.
 - Offline synchronization uses `(userId, clientSyncId)` uniqueness constraints to prevent duplicate records.
+- SQLite migration testing is performed on a copy; user data and historical migration files are preserved.
+
+## 5. Prisma 7 and SQLite Operations
+
+The application uses Prisma ORM `7.10.1`, `@prisma/client` `7.10.1`, and `@prisma/adapter-better-sqlite3` `7.10.1` with `better-sqlite3` `12.11.1`. The Prisma 7 `prisma-client` generator writes to `src/generated/prisma/`; the generated output is not committed. The project is ESM (`"type": "module"`).
+
+Prisma 7 reads datasource configuration from `prisma.config.ts`, rather than the schema. `DATABASE_URL="file:./dev.db"` is resolved relative to `prisma/schema.prisma` so it continues to use the established `prisma/dev.db` file. The runtime adapter uses the same resolver and `timestampFormat: "unixepoch-ms"` to preserve Prisma 6 SQLite DateTime storage. Database credentials remain server-side.
+
+Run `npm run db:status` to inspect applied migrations, `npm run db:generate` to generate the client, `npm run db:migrate` for local development migrations, and `npm run db:deploy` to apply committed migrations. Before upgrades, stop the app and create and verify a timestamped backup outside the repository. Recovery requires preserving the current file, restoring only a verified backup, checking SQLite integrity, and confirming migration status. Do not reset a populated database or rewrite/delete historical migration directories.
