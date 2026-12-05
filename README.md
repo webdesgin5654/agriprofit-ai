@@ -17,42 +17,60 @@ AgriProfit AI focuses deeply on the **Selling** stage and **Fair Pricing** chall
 - **What-If & Saved Reports**: Enables scenario testing, persisted historical comparisons, real analytics, and downloadable reports.
 - **Offline Resilience**: Supports low-connectivity rural workflows with offline calculation access, cached user-owned records, and duplicate-safe sync.
 
-## Implemented Features (Through Phase 2)
+## Implemented Features (Through Phase 5)
 
-- **Public Landing Page (`/`)**: Mobile-first AgriTech SaaS landing page explaining the fair-pricing problem, 5-step workflow, core capabilities, trust/transparency commitments, and an explicitly labeled illustrative example.
-- **Split-Screen Sign Up (`/register`) & Sign In (`/login`)**: Accessible forms with Zod client/server validation, strong password policy, password visibility toggles, and duplicate email protection.
-- **Database-Backed Session Authentication**: `bcryptjs` password hashing, cryptographically random tokens stored as HMAC-SHA256 hashes in SQLite (`Session` table), HTTP-only `SameSite=Lax` cookies (`Secure` in production), session rotation against fixation, login rate limiting, and same-origin CSRF checks.
-- **Protected Workspace Shell (`/dashboard`)**: Verified server-side via Next.js 16 `proxy.ts` and database-backed `requireCurrentUser()`, with working session-revoking logout (`/api/auth/logout`).
-- **Health Check (`/api/health`)**: Safe service and SQLite connectivity check.
+- **Public Landing Page (`/`) & Legal Routes**: Mobile-first AgriTech SaaS landing page explaining the fair-pricing problem, 5-step workflow, core capabilities, trust/transparency commitments, and informational `/privacy`, `/terms`, `/contact` pages.
+- **Secure Authentication (`/register`, `/login`, `/api/auth/*`)**: Split-screen forms with Zod validation, `bcryptjs` password hashing, HMAC-SHA256 database-backed sessions (`Session` table), HTTP-only `SameSite=Lax` cookies, login rate limiting, same-origin CSRF verification, and server-side route protection (`src/proxy.ts` + `requireCurrentUser()`).
+- **Dashboard & CRUD Workspace (`/dashboard`, `/dashboard/crops`, `/dashboard/offers`, `/dashboard/analytics`, `/dashboard/settings`)**: Real database-derived metrics, full Crop Profile and Market Offer CRUD with itemized selling expenses (`USER_ENTERED` labeled), search/filter/sort, Recharts analytics, and user profile management.
+- **Deterministic Smart Selling Engine (`/dashboard/selling`, `/api/selling/*`)**:
+  - Shared browser- and server-safe exact decimal arithmetic (`decimal.js`, `calculationVersion = 1.0.0`) with half-up INR rounding.
+  - Transparent calculation of `Gross Revenue`, `Total Selling Expenses`, `Net Selling Earnings Before Production Costs`, `Net Earnings Per Quintal`, and `Spread`.
+  - Multi-market ranking, stock eligibility checks, equal-earnings tie detection, and honest all-negative earnings warnings.
+  - Interactive **What-If Simulator** comparing original vs. simulated scenarios side-by-side without altering saved `MarketOffer` records, plus offline browser computation fallback.
+  - Explicit **Save Analysis** (`clientSyncId` duplicate protection) storing immutable JSON snapshots preserved even if source offers are later edited or deleted.
+  - Recharts comparison charts, downloadable standalone HTML selling reports, and full snapshot inspection/deletion in **Selling Records** (`/dashboard/records`).
+- **AI Selling Advisor & Offline-First Sync (`/dashboard/advisor`, `/api/advisor`, `/api/offline/bootstrap`)**:
+  - **Keyless & Offline Bilingual Rule-Based Guidance**: Works 100% without a Gemini API key and offline in English and Hindi, explaining top markets, highest expense drivers, negative-earnings warnings, equal-earnings ties, and missing information honestly.
+  - **Configurable Server-Side Gemini Integration (`@google/genai`)**: Activates automatically when a valid `GEMINI_API_KEY` is provided in server environment variables, exposing clear status (`NOT_CONFIGURED`, `CONFIGURED`, `UNAVAILABLE`, `ERROR`) with strict prompt-injection isolation, Zod output checks, and zero modification of deterministic numbers.
+  - **PWA & Safe Offline Synchronization**: Installable manifest (`src/app/manifest.ts`), static-only service worker (`public/sw.js` + `/offline` fallback), user-scoped private IndexedDB (`agriprofit-private`), offline drafts, `clientSyncId` idempotent sync queue, explicit `409 SYNC_CONFLICT` detection & resolution (`Keep Server` vs `Overwrite Server`), and automatic private cache clearing on logout.
 
 ## Technology Stack
 
-- **Framework**: Next.js 16 (App Router), React 19, TypeScript (strict mode)
+- **Framework**: Next.js `16.5.0` (App Router), React 19, TypeScript (strict mode)
 - **Styling & Icons**: Tailwind CSS v4, Lucide Icons
-- **Database & ORM**: Prisma ORM (`7.10.1`) with SQLite via `@prisma/adapter-better-sqlite3` (`7.10.1`)
-- **Authentication & Security**: `bcryptjs`, Node `crypto` HMAC-SHA256 sessions, HTTP-only cookies, Zod validation
+- **Charts & Math**: Recharts, `decimal.js`
+- **Database & ORM**: Prisma 7 (`7.10.1`, `prisma.config.ts`) with `@prisma/adapter-pg`, `pg`, and Neon PostgreSQL (archived SQLite history preserved in `prisma/sqlite-history/`)
+- **Authentication & Security**: `bcryptjs`, Node `crypto` HMAC-SHA256 sessions, `HttpOnly` `SameSite=Lax` cookies (`Secure` in production), Vercel-aware trusted-proxy IP rate limiting, Zod validation
+- **AI & Offline**: `@google/genai` (optional server-side integration), IndexedDB, Service Worker, `fake-indexeddb` & `@electric-sql/pglite` (dev/test only)
 - **Testing**: Vitest (`5.1.2`)
-- **AI (Phase 5)**: Google Gemini API (server-side only)
 
-## Local Setup Instructions
+## Local, Neon & Vercel Setup
 
 1. **Install dependencies**:
    ```bash
    npm install
    ```
+   (`postinstall` runs `prisma generate` automatically without requiring a live database connection.)
 
-2. **Configure environment variables**:
+2. **Configure Neon PostgreSQL & environment variables**:
    ```bash
    cp .env.example .env
    ```
-   Update `.env` with a strong `SESSION_SECRET` (at least 32 characters, mandatory for authentication) and local `DATABASE_URL="file:./dev.db"`. Keep `.env` untracked.
-
-3. **Apply database migrations and generate Prisma Client**:
+   Generate a persistent 32-byte random `SESSION_SECRET`:
    ```bash
-   npm run db:migrate
-   npm run db:generate
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    ```
-   `DATABASE_URL="file:./dev.db"` continues to use `prisma/dev.db`; `prisma.config.ts` resolves the relative URL against the schema directory. The test, typecheck, development, and build scripts generate the client before running.
+   Set `DATABASE_URL` (Neon pooled URL with `?sslmode=require`), optional `DIRECT_URL` (Neon unpooled URL for migrations), and `SESSION_SECRET` in `.env` (locally) or **Vercel Environment Variables** (production). In `NODE_ENV=production`, the server **fails fast** if `SESSION_SECRET` is missing, shorter than 32 characters, or uses a placeholder value. Leave `GEMINI_API_KEY` empty for keyless mode. Keep `.env` untracked.
+
+   - **Vercel Proxy & Origin**: When deployed on Vercel (`VERCEL=1`), `TRUST_PROXY` defaults to `true` and `APP_URL` falls back to `https://$VERCEL_URL` if unset (set `APP_URL` explicitly to your custom production domain).
+   - **Cookies & Embedded Previews**: Session cookies use `HttpOnly`, `SameSite=Lax`, host-only path `/`, and `Secure` in production over HTTPS. Test authenticated sessions in a first-party browser tab (embedded third-party preview iframes block `SameSite=Lax` cookies by design).
+   - **Offline Boundaries**: Cached reads, deterministic Smart Selling comparisons/What-If calculations, bilingual Rule-Based Guidance, and queued local drafts/creates/edits work offline via IndexedDB (`OfflineWorkspaceProvider`). Deletions and optional Gemini AI synthesis require an active internet connection.
+
+3. **Apply PostgreSQL migrations to Neon and generate Prisma Client**:
+   ```bash
+   npx prisma migrate deploy
+   npx prisma generate
+   ```
 
 4. **Run verification checks**:
    ```bash
@@ -62,41 +80,18 @@ AgriProfit AI focuses deeply on the **Selling** stage and **Fair Pricing** chall
    npm run build
    ```
 
-5. **Start the development server**:
+5. **Start the production or development server**:
    ```bash
    npm run dev
+   # or after npm run build:
+   npm run start
    ```
-   Open [http://localhost:3000](http://localhost:3000) to view the landing page, `/register` to create an account, `/login` to sign in, `/dashboard` for the protected workspace, and `/api/health` for health checks.
+   Open [http://localhost:3000](http://localhost:3000) to view the landing page, `/register` to create an account, `/login` to sign in, `/dashboard/selling` for the Smart Selling Engine, `/dashboard/advisor` for the AI & Offline Advisor, and `/api/health` for live database health checks.
 
-## Architecture & Status
+## Architecture, Database & Status
 
 - Detailed architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Neon PostgreSQL & Vercel setup plan: [`docs/PRODUCTION-DATABASE-PLAN.md`](docs/PRODUCTION-DATABASE-PLAN.md)
 - Phase tracking: [`docs/DEVELOPMENT-STATUS.md`](docs/DEVELOPMENT-STATUS.md)
 
-Currently at **Phase 2: Landing page and authentication**.
-
-## Prisma 7, SQLite Migrations, and Recovery
-
-The project uses the Prisma 7 ESM `prisma-client` generator. Its generated client is written to the ignored `src/generated/prisma/` directory. The root `prisma.config.ts` loads environment variables and supplies the SQLite URL to Prisma CLI commands; the runtime uses one `PrismaClient` instance with `@prisma/adapter-better-sqlite3`. SQLite timestamps use `unixepoch-ms` to remain compatible with databases created by Prisma 6. Historical migration directories are retained and must not be rewritten.
-
-Use these commands for routine database work:
-
-```bash
-npm run db:generate
-npm run db:status
-npm run db:migrate   # local development; creates and applies migrations
-npm run db:deploy    # applies committed migrations without creating new ones
-```
-
-Before any database upgrade, stop the application and create a timestamped backup outside the repository. For example, in PowerShell:
-
-```powershell
-$backupDir = Join-Path $env:LOCALAPPDATA "AgriProfitAI\backups"
-New-Item -ItemType Directory -Force $backupDir | Out-Null
-$backup = Join-Path $backupDir ("dev-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".db")
-Copy-Item "prisma\dev.db" $backup
-```
-
-Verify the backup by opening a copy with SQLite and running `PRAGMA integrity_check` before relying on it. For recovery, stop the application, preserve the current database under a separate name, restore the verified backup to the configured path, then verify integrity and run `npm run db:status`. Never run `prisma migrate reset` on a database containing user data or delete migration history.
-
-Security remediation selected Prisma CLI, Client, and the SQLite adapter at `7.10.1`. The Prisma 7.10.1 config dependency pins `effect@3.20.0`; the package override selects the compatible patched `effect@3.22.1`. `deepmerge-ts` resolves to patched `8.0.2`. The original high-severity findings were covered by GHSA-ggr8-5vv4-36mx (`deepmerge-ts`) and GHSA-7589-6fvf-x4pw (`effect`); the final `npm audit` reports zero vulnerabilities. Validation details and scope limitations are recorded in `docs/DEVELOPMENT-STATUS.md`.
+Currently at **Phase 7: Vercel & Neon PostgreSQL Deployment Readiness** (Prisma 7 + `@prisma/adapter-pg` migration and verification complete; ready for Neon + Vercel cloud provisioning).

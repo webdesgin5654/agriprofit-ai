@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { getPublicRequestOrigin } from "@/server/auth/security";
 import { SESSION_COOKIE_NAME } from "@/server/auth/session";
 
 export function proxy(request: NextRequest) {
@@ -8,7 +9,8 @@ export function proxy(request: NextRequest) {
   );
 
   if (!hasCookie) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const publicOrigin = getPublicRequestOrigin(request);
+    return NextResponse.redirect(new URL("/login", publicOrigin));
   }
 
   return NextResponse.next();

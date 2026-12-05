@@ -1,28 +1,85 @@
-import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
-import { PrismaClient } from "@/generated/prisma/client";
-import { resolveSqliteDatabaseUrl } from "./sqlite-url";
+import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { Pool } from "pg";
+import { isValidPostgresUrl } from "@/server/validation/env";
 
-const globalForPrisma = globalThis as typeof globalThis & {
-  prisma?: PrismaClient;
+interface CachedPrismaEntry {
+  client: PrismaClient;
+  pool: Pool;
+  connectionString: string;
+}
+
+const globalForPrisma = globalThis as unknown as {
+  __agriprofitPrisma?: CachedPrismaEntry;
 };
 
-const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  throw new Error("DATABASE_URL is required");
-}
-
-const adapter = new PrismaBetterSqlite3(
-  { url: resolveSqliteDatabaseUrl(databaseUrl) },
-  { timestampFormat: "unixepoch-ms" },
-);
-
-export const prisma =
-  globalForPrisma.prisma ??
-  new PrismaClient({
-    adapter,
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+function createPrismaEntry(connectionString: string): CachedPrismaEntry {
+  const pool = new Pool({
+    connectionString,
+    max: process.env.VERCEL ? 3 : 10,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 10_000,
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+  pool.on("error", (err) => {
+    console.error("[AgriProfit DB] Idle PostgreSQL pool client error:", err.message);
+  });
+
+  const adapter = new PrismaPg(pool);
+  const client = new PrismaClient({
+    adapter,
+    log:
+      process.env.NODE_ENV === "development"
+        ? ["warn", "error"]
+        : ["error"],
+  });
+
+  const originalDisconnect = client.$disconnect.bind(client);
+  client.$disconnect = async () => {
+    try {
+      await originalDisconnect();
+    } finally {
+      if (globalForPrisma.__agriprofitPrisma?.client === client) {
+        globalForPrisma.__agriprofitPrisma = undefined;
+      }
+      await pool.end().catch(() => undefined);
+    }
+  };
+
+  return { client, pool, connectionString };
 }
+
+function getPrismaClient(): PrismaClient {
+  const connectionString = process.env.DATABASE_URL?.trim();
+  if (!isValidPostgresUrl(connectionString)) {
+    throw new Error(
+      "DATABASE_URL must be configured as a valid PostgreSQL connection string (postgresql://...).",
+    );
+  }
+
+  const cached = globalForPrisma.__agriprofitPrisma;
+  if (cached && cached.connectionString === connectionString) {
+    return cached.client;
+  }
+
+  if (cached) {
+    void cached.client.$disconnect().catch(() => undefined);
+  }
+
+  const entry = createPrismaEntry(connectionString);
+  globalForPrisma.__agriprofitPrisma = entry;
+  return entry.client;
+}
+
+/**
+ * Lazily initialized Prisma 7 PostgreSQL client backed by `@prisma/adapter-pg`.
+ * Importing this module during `next build` or static analysis never opens a
+ * database connection; connections are created strictly on first query execution.
+ */
+export const prisma: PrismaClient = new Proxy({} as PrismaClient, {
+  get(_target, prop) {
+    const client = getPrismaClient();
+    const value = Reflect.get(client, prop, client);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});

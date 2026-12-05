@@ -1,10 +1,8 @@
 import type { NextRequest } from "next/server";
 import {
-  authSuccessResponse,
   attachSessionCookie,
   handleAuthRouteError,
   jsonNoStore,
-  readAuthRequestBody,
   readSessionCookie,
 } from "@/server/auth/http";
 import {
@@ -20,14 +18,13 @@ export async function POST(request: NextRequest) {
     return jsonNoStore({ error: "Cross-origin request blocked." }, 403);
   }
 
-  let requestBody;
+  let body: unknown;
   try {
-    requestBody = await readAuthRequestBody(request);
+    body = await request.json();
   } catch {
     return jsonNoStore({ error: "Invalid request payload." }, 400);
   }
 
-  const body = requestBody.payload;
   const candidateEmail =
     typeof body === "object" &&
     body !== null &&
@@ -59,13 +56,8 @@ export async function POST(request: NextRequest) {
 
     clearFailedLoginAttempts(clientIp, result.user.email);
 
-    const response = authSuccessResponse(
-      request,
-      { user: result.user },
-      200,
-      requestBody.isFormSubmission,
-    );
-    attachSessionCookie(response, result.rawToken, result.expiresAt);
+    const response = jsonNoStore({ user: result.user }, 200);
+    attachSessionCookie(response, result.rawToken, result.expiresAt, request);
     return response;
   } catch (error) {
     if (error instanceof AuthServiceError && error.statusCode === 401) {

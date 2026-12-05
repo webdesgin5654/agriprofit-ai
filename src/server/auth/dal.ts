@@ -18,6 +18,14 @@ export async function getCurrentUser(): Promise<AuthenticatedUser | null> {
   return session?.user ?? null;
 }
 
+export async function getCurrentUserIfReachable(): Promise<AuthenticatedUser | null> {
+  try {
+    return await getCurrentUser();
+  } catch {
+    return null;
+  }
+}
+
 export async function requireCurrentUser(): Promise<AuthenticatedUser> {
   const user = await getCurrentUser();
   if (!user) {

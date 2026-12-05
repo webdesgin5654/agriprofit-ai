@@ -29,7 +29,7 @@ export async function getHealthStatus(): Promise<HealthCheckResult> {
   return {
     status: database === "connected" ? "ok" : "degraded",
     service: "agriprofit-ai",
-    phase: "phase-1-foundation",
+    phase: "phase-7-vercel-neon-postgres",
     database,
     aiConfigured: isGeminiConfigured(),
     timestamp,

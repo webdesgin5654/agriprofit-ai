@@ -1,4 +1,4 @@
-import { Prisma } from "@/generated/prisma/client";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
 import type { AuthenticatedUser } from "@/server/auth/types";
 import {
@@ -63,8 +63,8 @@ export async function registerAccount(
 
   const { name, email, password } = parsed.data;
 
-  const existing = await prisma.user.findUnique({
-    where: { email },
+  const existing = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: "insensitive" } },
     select: { id: true },
   });
 
@@ -79,27 +79,49 @@ export async function registerAccount(
 
   const passwordHash = await hashPassword(password);
 
-  let createdUser: AuthenticatedUser;
   try {
-    createdUser = await prisma.user.create({
-      data: {
-        name,
-        email,
-        passwordHash,
-      },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        district: true,
-        state: true,
-      },
+    return await prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: {
+          name,
+          email,
+          passwordHash,
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          district: true,
+          state: true,
+        },
+      });
+
+      const session = await createDatabaseSession(
+        {
+          userId: createdUser.id,
+          rememberMe: false,
+          userAgent: metadata?.userAgent,
+          previousRawToken: metadata?.previousRawToken,
+        },
+        tx,
+      );
+
+      return {
+        user: createdUser,
+        rawToken: session.rawToken,
+        expiresAt: session.expiresAt,
+      };
     });
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === "P2002"
-    ) {
+    const isUniqueViolation =
+      (error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002") ||
+      (typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "P2002");
+
+    if (isUniqueViolation) {
       throw new AuthServiceError(
         "EMAIL_EXISTS",
         "An account with this email address already exists.",
@@ -109,19 +131,6 @@ export async function registerAccount(
     }
     throw error;
   }
-
-  const session = await createDatabaseSession({
-    userId: createdUser.id,
-    rememberMe: false,
-    userAgent: metadata?.userAgent,
-    previousRawToken: metadata?.previousRawToken,
-  });
-
-  return {
-    user: createdUser,
-    rawToken: session.rawToken,
-    expiresAt: session.expiresAt,
-  };
 }
 
 export async function loginAccount(
@@ -140,8 +149,8 @@ export async function loginAccount(
 
   const { email, password, rememberMe } = parsed.data;
 
-  const userRecord = await prisma.user.findUnique({
-    where: { email },
+  const userRecord = await prisma.user.findFirst({
+    where: { email: { equals: email, mode: "insensitive" } },
     select: {
       id: true,
       name: true,

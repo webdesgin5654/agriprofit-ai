@@ -2,7 +2,6 @@
 
 import { useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { AlertCircle, Eye, EyeOff, Loader2 } from "lucide-react";
 import {
   PASSWORD_POLICY_RULES,
@@ -18,9 +17,16 @@ type FieldName =
 
 type FieldErrors = Partial<Record<FieldName, string>>;
 
-export function RegisterForm() {
-  const router = useRouter();
+function isEmbeddedContext(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
 
+export function RegisterForm() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -37,6 +43,7 @@ export function RegisterForm() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const submitLockRef = useRef(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -122,6 +129,7 @@ export function RegisterForm() {
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitLockRef.current) return;
     setFormError(null);
 
     const parsed = registerSchema.safeParse({
@@ -152,21 +160,41 @@ export function RegisterForm() {
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (isEmbeddedContext()) {
+        headers["X-AgriProfit-Embedded"] = "1";
+      }
+
       const response = await fetch("/api/auth/register", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        headers,
         body: JSON.stringify(parsed.data),
       });
 
-      const data = (await response.json()) as {
+      let data: {
         error?: string;
         fieldErrors?: Record<string, string[]>;
-      };
+      } | null = null;
+      const rawText = await response.text();
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as {
+            error?: string;
+            fieldErrors?: Record<string, string[]>;
+          };
+        } catch {
+          data = null;
+        }
+      }
 
       if (!response.ok) {
-        if (data.fieldErrors) {
+        if (data?.fieldErrors) {
           const serverFieldErrors: FieldErrors = {};
           for (const [key, messages] of Object.entries(data.fieldErrors)) {
             if (messages[0]) {
@@ -176,19 +204,27 @@ export function RegisterForm() {
           setFieldErrors(serverFieldErrors);
           focusFirstInvalid(serverFieldErrors);
         }
-        setFormError(
-          data.error ?? "Unable to create your account. Please try again.",
-        );
+
+        const fallbackByStatus =
+          response.status === 503
+            ? "Database service is temporarily unavailable. Please try again in a moment."
+            : response.status >= 500
+              ? "Server error while creating your account. Please try again shortly."
+              : "Unable to create your account. Please try again.";
+
+        setFormError(data?.error ?? fallbackByStatus);
         return;
       }
 
-      router.push("/dashboard");
-      router.refresh();
+      // Full document navigation clears any prefetched unauthenticated redirect in Router Cache.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/dashboard");
     } catch {
       setFormError(
         "Network error while creating your account. Please check your connection and try again.",
       );
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   }

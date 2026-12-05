@@ -1,10 +1,19 @@
 "use client";
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRef, useState } from "react";
 import { Loader2, LogOut } from "lucide-react";
+import { clearPrivateIndexedDb } from "@/lib/offline/indexeddb";
 
-function clearPrivateClientCaches(): void {
+function isEmbeddedContext(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+async function clearPrivateClientCaches(): Promise<void> {
   if (typeof window === "undefined") return;
 
   try {
@@ -18,28 +27,40 @@ function clearPrivateClientCaches(): void {
         window.sessionStorage.removeItem(key);
       }
     }
-    if ("indexedDB" in window) {
-      window.indexedDB.deleteDatabase("agriprofit-private");
+    if ("serviceWorker" in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: "CLEAR_PRIVATE_CACHES",
+      });
     }
+    await clearPrivateIndexedDb();
   } catch {
     // Ignore storage cleanup errors in restricted browser modes.
   }
 }
 
 export function LogoutButton() {
-  const router = useRouter();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const logoutLockRef = useRef(false);
 
   async function handleLogout() {
+    if (logoutLockRef.current) return;
+    logoutLockRef.current = true;
     setIsLoggingOut(true);
     try {
+      const headers: Record<string, string> = {};
+      if (isEmbeddedContext()) {
+        headers["X-AgriProfit-Embedded"] = "1";
+      }
       await fetch("/api/auth/logout", {
         method: "POST",
+        credentials: "same-origin",
+        headers,
       });
     } finally {
-      clearPrivateClientCaches();
-      router.push("/");
-      router.refresh();
+      await clearPrivateClientCaches();
+      // Full document navigation purges authenticated RSC payloads from client memory on logout.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign("/");
     }
   }
 

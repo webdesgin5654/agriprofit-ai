@@ -1,12 +1,11 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  startTestPostgresDatabase,
+  type TestPostgresInstance,
+} from "./helpers/pg-test-db";
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agriprofit-auth-test-"));
-const tempDbPath = path.join(tempDir, "test.db");
-const sourceDbPath = path.resolve(process.cwd(), "prisma", "dev.db");
+let pgDb: TestPostgresInstance | undefined;
 
 let prismaClient: typeof import("@/server/db/prisma").prisma;
 let registerPOST: typeof import("@/app/api/auth/register/route").POST;
@@ -37,23 +36,6 @@ function makeJsonRequest(
   });
 }
 
-function makeFormRequest(
-  url: string,
-  body: Record<string, string>,
-  headers?: Record<string, string>,
-): NextRequest {
-  return new NextRequest(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/x-www-form-urlencoded",
-      host: "localhost:3000",
-      origin: "http://localhost:3000",
-      ...headers,
-    },
-    body: new URLSearchParams(body).toString(),
-  });
-}
-
 function extractSessionCookie(setCookieHeader: string | null): string | null {
   if (!setCookieHeader) return null;
   const prefix = `${SESSION_COOKIE_NAME}=`;
@@ -66,8 +48,8 @@ function extractSessionCookie(setCookieHeader: string | null): string | null {
 
 describe("Phase 2 Authentication & Session Security", () => {
   beforeAll(async () => {
-    fs.copyFileSync(sourceDbPath, tempDbPath);
-    process.env.DATABASE_URL = `file:${tempDbPath.replace(/\\/g, "/")}`;
+    pgDb = await startTestPostgresDatabase();
+    process.env.DATABASE_URL = pgDb.databaseUrl;
     process.env.SESSION_SECRET =
       "test-session-secret-minimum-32-characters-long-2026";
     process.env.APP_URL = "http://localhost:3000";
@@ -99,11 +81,7 @@ describe("Phase 2 Authentication & Session Security", () => {
 
   afterAll(async () => {
     await prismaClient?.$disconnect();
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup race on Windows file handles.
-    }
+    await pgDb?.stop();
   });
 
   it("rejects invalid email, weak password, mismatched password, and missing terms on registration", async () => {
@@ -210,48 +188,6 @@ describe("Phase 2 Authentication & Session Security", () => {
       }),
     );
     expect(duplicateRes.status).toBe(409);
-  });
-
-  it("accepts native registration and login form submissions with secure sessions", async () => {
-    const email = `native-form-${Date.now()}@example.com`;
-    const password = "NativeForm#2026";
-
-    const registerResponse = await registerPOST(
-      makeFormRequest("http://localhost:3000/api/auth/register", {
-        name: "Native Form Farmer",
-        email,
-        password,
-        confirmPassword: password,
-        acceptTerms: "on",
-      }),
-    );
-    expect(registerResponse.status).toBe(303);
-    expect(registerResponse.headers.get("location")).toBe(
-      "http://localhost:3000/dashboard",
-    );
-    const registrationToken = extractSessionCookie(
-      registerResponse.headers.get("set-cookie"),
-    );
-    expect(registrationToken).toBeTruthy();
-    expect(
-      await verifySessionToken(registrationToken!),
-    ).not.toBeNull();
-
-    const loginResponse = await loginPOST(
-      makeFormRequest(
-        "http://localhost:3000/api/auth/login",
-        { email, password, rememberMe: "on" },
-        { cookie: `${SESSION_COOKIE_NAME}=${registrationToken}` },
-      ),
-    );
-    expect(loginResponse.status).toBe(303);
-    const loginToken = extractSessionCookie(
-      loginResponse.headers.get("set-cookie"),
-    );
-    expect(loginToken).toBeTruthy();
-    expect(loginToken).not.toBe(registrationToken);
-    expect(await verifySessionToken(registrationToken)).toBeNull();
-    expect(await verifySessionToken(loginToken!)).not.toBeNull();
   });
 
   it(
@@ -460,5 +396,301 @@ describe("Phase 2 Authentication & Session Security", () => {
       ),
     );
     expect(crossOriginRes.status).toBe(403);
+  });
+
+  it(
+    "blocks login brute force even when X-Forwarded-For is rotated and preserves session continuity across restarts",
+    async () => {
+      const { getClientIp, verifySameOrigin } = await import(
+        "@/server/auth/security"
+      );
+
+      // Untrusted proxy ignores spoofed IP and X-Forwarded-Host headers
+      const spoofedReq = new NextRequest("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://evil.example",
+          "x-forwarded-for": "198.51.100.77, 203.0.113.99",
+          "x-forwarded-host": "evil.example",
+        },
+      });
+      expect(getClientIp(spoofedReq, { NODE_ENV: "test" })).toBe("local");
+      expect(verifySameOrigin(spoofedReq, { NODE_ENV: "test" })).toBe(false);
+
+      // Trusted proxy selects rightmost proxy-appended valid IP
+      expect(
+        getClientIp(spoofedReq, {
+          NODE_ENV: "test",
+          TRUST_PROXY: "true",
+          TRUSTED_PROXY_HOPS: "1",
+        }),
+      ).toBe("203.0.113.99");
+
+      // Rotating X-Forwarded-For across attempts still triggers per-account rate limit
+      const targetEmail = "sita.patna@example.com";
+      for (let i = 0; i < 5; i++) {
+        const failRes = await loginPOST(
+          makeJsonRequest(
+            "http://localhost:3000/api/auth/login",
+            { email: targetEmail, password: "WrongPassword!9" },
+            { "x-forwarded-for": `198.51.100.${i + 1}` },
+          ),
+        );
+        expect(failRes.status).toBe(401);
+      }
+      const blockedAfterRotation = await loginPOST(
+        makeJsonRequest(
+          "http://localhost:3000/api/auth/login",
+          { email: targetEmail, password: "HarvestSafe#2026" },
+          { "x-forwarded-for": "198.51.100.250" },
+        ),
+      );
+      expect(blockedAfterRotation.status).toBe(429);
+
+      // Fails fast in production when SESSION_SECRET is missing (no ephemeral prod fallback)
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevSecret = process.env.SESSION_SECRET;
+      try {
+        (process.env as Record<string, string | undefined>).NODE_ENV =
+          "production";
+        delete process.env.SESSION_SECRET;
+        expect(() => hashSessionToken("sample-raw-token")).toThrow(
+          /SESSION_SECRET/,
+        );
+      } finally {
+        (process.env as Record<string, string | undefined>).NODE_ENV =
+          prevNodeEnv;
+        process.env.SESSION_SECRET = prevSecret;
+      }
+
+      // Session continuity across module reload (simulated app restart)
+      resetLoginRateLimiter();
+      const loginRes = await loginPOST(
+        makeJsonRequest("http://localhost:3000/api/auth/login", {
+          email: "amit.gaya@example.com",
+          password: "GrainPrice@2026",
+        }),
+      );
+      expect(loginRes.status).toBe(200);
+      const persistentToken = extractSessionCookie(
+        loginRes.headers.get("set-cookie"),
+      )!;
+      expect(persistentToken).toBeTruthy();
+
+      await prismaClient.$disconnect();
+      vi.resetModules();
+
+      const reloadedMeGET = (await import("@/app/api/auth/me/route")).GET;
+      const reloadedDb = await import("@/server/db/prisma");
+      prismaClient = reloadedDb.prisma;
+
+      const postRestartMe = await reloadedMeGET(
+        new NextRequest("http://localhost:3000/api/auth/me", {
+          headers: { cookie: `${SESSION_COOKIE_NAME}=${persistentToken}` },
+        }),
+      );
+      expect(postRestartMe.status).toBe(200);
+      const postRestartBody = (await postRestartMe.json()) as {
+        user: { email: string };
+      };
+      expect(postRestartBody.user.email).toBe("amit.gaya@example.com");
+    },
+    15000,
+  );
+
+  it("rejects missing credentials, supports case-insensitive email login, and prevents concurrent duplicate registrations", async () => {
+    const missingLoginCreds = await loginPOST(
+      makeJsonRequest("http://localhost:3000/api/auth/login", {
+        email: "",
+        password: "",
+      }),
+    );
+    expect(missingLoginCreds.status).toBe(400);
+
+    const missingPassword = await loginPOST(
+      makeJsonRequest("http://localhost:3000/api/auth/login", {
+        email: "amit.gaya@example.com",
+      }),
+    );
+    expect(missingPassword.status).toBe(400);
+
+    const missingRegFields = await registerPOST(
+      makeJsonRequest("http://localhost:3000/api/auth/register", {}),
+    );
+    expect(missingRegFields.status).toBe(400);
+
+    // Case-insensitive email login matches registered lowercase account
+    const upperEmailLogin = await loginPOST(
+      makeJsonRequest("http://localhost:3000/api/auth/login", {
+        email: "  AMIT.GAYA@EXAMPLE.COM  ",
+        password: "GrainPrice@2026",
+      }),
+    );
+    expect(upperEmailLogin.status).toBe(200);
+
+    // Concurrent registration retries for the same email create only one user
+    const concurrentEmail = "retry.farmer@example.com";
+    const [resA, resB] = await Promise.all([
+      registerPOST(
+        makeJsonRequest("http://localhost:3000/api/auth/register", {
+          name: "Retry Farmer",
+          email: concurrentEmail,
+          password: "RetryPassword#2026",
+          confirmPassword: "RetryPassword#2026",
+          acceptTerms: true,
+        }),
+      ),
+      registerPOST(
+        makeJsonRequest("http://localhost:3000/api/auth/register", {
+          name: "Retry Farmer",
+          email: concurrentEmail,
+          password: "RetryPassword#2026",
+          confirmPassword: "RetryPassword#2026",
+          acceptTerms: true,
+        }),
+      ),
+    ]);
+    const statuses = [resA.status, resB.status].sort();
+    expect(statuses).toEqual([201, 409]);
+
+    const matchingUsers = await prismaClient.user.findMany({
+      where: { email: concurrentEmail },
+    });
+    expect(matchingUsers.length).toBe(1);
+  });
+
+  it("adapts cookie attributes for HTTP local production, HTTPS production, embedded HTTPS iframes, and trusted proxy origins", async () => {
+    const futureDate = new Date(Date.now() + 3600_000);
+
+    // Plain HTTP request even under production NODE_ENV must omit Secure so HTTP browsers retain cookie
+    const httpReq = new NextRequest("http://127.0.0.1:3000/api/auth/login", {
+      method: "POST",
+    });
+    const httpProdCookie = buildSessionCookieConfig(futureDate, "production", {
+      request: httpReq,
+    });
+    expect(httpProdCookie.httpOnly).toBe(true);
+    expect(httpProdCookie.sameSite).toBe("lax");
+    expect(httpProdCookie.secure).toBe(false);
+
+    // HTTPS request under reverse proxy enforces Secure + SameSite=Lax
+    const prevTrustProxy = process.env.TRUST_PROXY;
+    try {
+      process.env.TRUST_PROXY = "true";
+      const httpsProxyReq = new NextRequest("http://0.0.0.0:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          host: "0.0.0.0:3000",
+          origin: "https://agriprofit.vercel.app",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "agriprofit.vercel.app",
+        },
+      });
+      const httpsCookie = buildSessionCookieConfig(futureDate, "production", {
+        request: httpsProxyReq,
+      });
+      expect(httpsCookie.secure).toBe(true);
+      expect(httpsCookie.sameSite).toBe("lax");
+
+      // Embedded HTTPS iframe uses SameSite=None + Secure + Partitioned
+      const iframeReq = new NextRequest("http://0.0.0.0:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-agriprofit-embedded": "1",
+        },
+      });
+      const iframeCookie = buildSessionCookieConfig(futureDate, "production", {
+        request: iframeReq,
+      });
+      expect(iframeCookie.secure).toBe(true);
+      expect(iframeCookie.sameSite).toBe("none");
+      expect(iframeCookie.partitioned).toBe(true);
+
+      const { verifySameOrigin, getPublicRequestOrigin } = await import(
+        "@/server/auth/security"
+      );
+      expect(
+        verifySameOrigin(httpsProxyReq, {
+          NODE_ENV: "production",
+          K_SERVICE: "agriprofit-web",
+        }),
+      ).toBe(true);
+      expect(
+        getPublicRequestOrigin(httpsProxyReq, {
+          NODE_ENV: "production",
+          K_SERVICE: "agriprofit-web",
+        }),
+      ).toBe("https://agriprofit.vercel.app");
+
+      // Proxy redirect behind Cloud Run uses public https origin
+      const prevKService = process.env.K_SERVICE;
+      process.env.K_SERVICE = "agriprofit-web";
+      try {
+        const proxiedDash = new NextRequest("http://0.0.0.0:3000/dashboard", {
+          headers: {
+            host: "0.0.0.0:3000",
+            "x-forwarded-host": "ais-dev-example.run.app",
+            "x-forwarded-proto": "https",
+          },
+        });
+        const redirectRes = proxyFn(proxiedDash);
+        expect(redirectRes.status).toBe(307);
+        expect(redirectRes.headers.get("location")).toBe(
+          "https://ais-dev-example.run.app/login",
+        );
+      } finally {
+        if (prevKService === undefined) delete process.env.K_SERVICE;
+        else process.env.K_SERVICE = prevKService;
+      }
+    } finally {
+      if (prevTrustProxy === undefined) delete process.env.TRUST_PROXY;
+      else process.env.TRUST_PROXY = prevTrustProxy;
+    }
+  });
+
+  it("fails gracefully with 503 DATABASE_UNAVAILABLE across auth endpoints when PostgreSQL is unreachable", async () => {
+    const originalDbUrl = process.env.DATABASE_URL;
+    try {
+      await prismaClient.$disconnect();
+      process.env.DATABASE_URL =
+        "postgresql://postgres:postgres@127.0.0.1:1/postgres?sslmode=disable";
+
+      const regFail = await registerPOST(
+        makeJsonRequest("http://localhost:3000/api/auth/register", {
+          name: "Offline User",
+          email: "offline.db@example.com",
+          password: "StrongPassword!1",
+          confirmPassword: "StrongPassword!1",
+          acceptTerms: true,
+        }),
+      );
+      expect(regFail.status).toBe(503);
+      const regBody = (await regFail.json()) as { code?: string };
+      expect(regBody.code).toBe("DATABASE_UNAVAILABLE");
+
+      const loginFail = await loginPOST(
+        makeJsonRequest("http://localhost:3000/api/auth/login", {
+          email: "offline.db@example.com",
+          password: "StrongPassword!1",
+        }),
+      );
+      expect(loginFail.status).toBe(503);
+      const loginBody = (await loginFail.json()) as { code?: string };
+      expect(loginBody.code).toBe("DATABASE_UNAVAILABLE");
+
+      const meFail = await meGET(
+        new NextRequest("http://localhost:3000/api/auth/me", {
+          headers: { cookie: `${SESSION_COOKIE_NAME}=some-session-token` },
+        }),
+      );
+      expect(meFail.status).toBe(503);
+      const meBody = (await meFail.json()) as { code?: string };
+      expect(meBody.code).toBe("DATABASE_UNAVAILABLE");
+    } finally {
+      await prismaClient.$disconnect();
+      process.env.DATABASE_URL = originalDbUrl;
+    }
   });
 });

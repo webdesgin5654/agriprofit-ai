@@ -16,6 +16,6 @@ export async function POST(request: NextRequest) {
   await revokeSessionToken(rawToken);
 
   const response = jsonNoStore({ success: true }, 200);
-  clearSessionCookie(response);
+  clearSessionCookie(response, request);
   return response;
 }

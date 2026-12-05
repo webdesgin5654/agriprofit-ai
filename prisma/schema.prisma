@@ -1,10 +1,9 @@
 generator client {
-  provider = "prisma-client"
-  output   = "../src/generated/prisma"
+  provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
 }
 
 model User {
@@ -44,6 +43,8 @@ model CropProfile {
   cropName            String
   variety             String?
   quantityQuintals    Float
+  productionSeason    String            @default("Rabi")
+  harvestDate         DateTime?
   moisturePercent     Float?
   qualityGrade        String?
   harvestLocation     String?
@@ -67,15 +68,18 @@ model MarketOffer {
   cropProfileId          String
   marketName             String
   buyerType              String      @default("MANDI")
+  buyerName              String?
   location               String?
   distanceKm             Float       @default(0)
   offeredPricePerQuintal Float
+  availableQuantity      Float?
   transportCost          Float       @default(0)
   commissionCost         Float       @default(0)
   packagingCost          Float       @default(0)
   loadingCost            Float       @default(0)
   storageCost            Float       @default(0)
   otherExpenses          Float       @default(0)
+  offerDate              DateTime    @default(now())
   paymentTerms           String?
   dataSource             String      @default("USER_ENTERED")
   notes                  String?
@@ -88,6 +92,7 @@ model MarketOffer {
   @@unique([userId, clientSyncId])
   @@index([userId])
   @@index([cropProfileId])
+  @@index([userId, offerDate])
 }
 
 model SellingAnalysis {
@@ -102,6 +107,9 @@ model SellingAnalysis {
   bestNetEarnings           Float
   estimatedProductionProfit Float?
   earningsSpread            Float         @default(0)
+  selectedQuantity          Float?
+  scenarioType              String        @default("COMPARISON")
+  calculationVersion        String        @default("1.0.0")
   comparisonSnapshotJson    String
   aiExplanationJson         String?
   aiModelUsed               String?

@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { AuthSplitLayout } from "@/components/auth/AuthSplitLayout";
 import { LoginForm } from "@/components/auth/LoginForm";
-import { getCurrentUser } from "@/server/auth/dal";
+import { getCurrentUserIfReachable } from "@/server/auth/dal";
 
 export const metadata: Metadata = {
   title: "Sign In — AgriProfit AI",
@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 };
 
 async function RedirectIfAuthenticated() {
-  const user = await getCurrentUser();
+  const user = await getCurrentUserIfReachable();
   if (user) {
     redirect("/dashboard");
   }
